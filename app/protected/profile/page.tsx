@@ -134,7 +134,7 @@ export default function ProfilePage() {
         .eq("id", user.id)
         .single()
 
-      let error
+      let error: any
 
       // Prepare data for insert/update (ensure required fields)
       const profileData: any = {
@@ -168,35 +168,50 @@ export default function ProfilePage() {
 
       console.log("Saving profile data:", profileData)
 
-      if (existingProfile) {
-        // Update existing profile
-        const { data: updatedData, error: updateError } = await supabase
-          .from("profiles")
-          .update(profileData)
-          .eq("id", user.id)
-          .select()
+      const runUpsert = async (dataToSave: any) => {
+        if (existingProfile) {
+          return await supabase.from("profiles").update(dataToSave).eq("id", user.id).select()
+        }
+        return await supabase.from("profiles").insert(dataToSave).select()
+      }
 
-        error = updateError
+      // First attempt: save with full data
+      let result = await runUpsert(profileData)
+      error = (result as any).error
+
+      // If schema cache / missing column error, retry with a minimal safe payload
+      if (error?.message?.includes("Could not find the") && error?.message?.includes("column")) {
+        console.warn("Schema cache / missing column detected. Retrying with minimal payload.", error.message)
+        const minimalProfileData: any = {
+          id: user.id,
+          first_name: profileData.first_name,
+          last_name: profileData.last_name,
+          email: profileData.email,
+          bio: profileData.bio,
+          linkedin_url: profileData.linkedin_url,
+          role: profileData.role,
+          // keep these widely-existing columns only
+          phone: profileData.phone,
+          current_position: formData.current_position?.trim() || null,
+          company_name: formData.company_name?.trim() || null,
+          batch_year: formData.batch_year ? parseInt(formData.batch_year) : null,
+        }
+
+        result = await runUpsert(minimalProfileData)
+        error = (result as any).error
 
         if (!error) {
-          console.log("Profile updated successfully:", updatedData)
-        } else {
-          console.error("Profile update error:", updateError)
+          setMessage(
+            "Profile saved, but some new fields (like Graduation Year) are not in your database yet. " +
+              "Please run `scripts/015_add_role_specific_fields.sql` in Supabase SQL Editor, then refresh."
+          )
         }
+      }
+
+      if (!error) {
+        console.log("Profile saved successfully:", (result as any).data)
       } else {
-        // Insert new profile
-        const { data: insertedData, error: insertError } = await supabase
-          .from("profiles")
-          .insert(profileData)
-          .select()
-
-        error = insertError
-
-        if (!error) {
-          console.log("Profile created successfully:", insertedData)
-        } else {
-          console.error("Profile insert error:", insertError)
-        }
+        console.error("Profile save error:", error)
       }
 
       if (error) {
@@ -204,7 +219,8 @@ export default function ProfilePage() {
         setMessage(`Error: ${error.message}`)
         setSaving(false)
       } else {
-        setMessage("Profile saved successfully!")
+        // Only set generic success if we didn't already set a more specific message above
+        setMessage((prev) => prev || "Profile saved successfully!")
 
         // Reload profile to get updated data
         const { data: updatedProfile } = await supabase

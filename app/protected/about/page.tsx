@@ -42,9 +42,16 @@ export default function AboutPage() {
         <div className="space-y-12">
             {/* Hero Section */}
             <section className="relative h-[400px] w-full overflow-hidden rounded-3xl lg:h-[500px]">
-                <div className="absolute inset-0 bg-gradient-to-r from-primary/90 to-primary/40 z-10" />
-                <div className="absolute inset-0 bg-[url('https://images.unsplash.com/photo-1562774053-701939374585?ixlib=rb-4.0.3&auto=format&fit=crop&w=1920&q=80')] bg-cover bg-center" />
-                <div className="relative z-20 flex h-full flex-col justify-center px-8 lg:px-16 text-white max-w-4xl">
+                <div className="absolute inset-0 z-10" />
+                <Image
+                    src="/sit-building.jpg"
+                    alt="Sharad Institute of Technology, Polytechnic"
+                    fill
+                    className="object-cover"
+                    priority
+                />
+                <div className="absolute inset-0 bg-black/30 z-20" />
+                <div className="relative z-30 flex h-full flex-col justify-center px-8 lg:px-16 text-white max-w-4xl">
                     <h1 className="text-5xl font-black tracking-tight lg:text-7xl mb-6 leading-none">
                         Sharad Institute of Technology, Polytechnic
                     </h1>

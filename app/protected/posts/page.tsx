@@ -58,7 +58,12 @@ export default function PostsPage() {
   const [loading, setLoading] = useState(true)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [currentUser, setCurrentUser] = useState<any>(null)
+  const [isUserFaculty, setIsUserFaculty] = useState(false)
   const [userLikes, setUserLikes] = useState<Set<string>>(new Set())
+  const [commentsOpenPostId, setCommentsOpenPostId] = useState<string | null>(null)
+  const [comments, setComments] = useState<Array<any>>([])
+  const [commentText, setCommentText] = useState("")
+  const [commentsLoading, setCommentsLoading] = useState(false)
   const supabase = createClient()
 
   // Form state
@@ -91,6 +96,19 @@ export default function PostsPage() {
 
     if (user) {
       loadUserLikes(user.id)
+
+      // Check if user is faculty
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .single()
+
+      if (profile?.role === "faculty") {
+        setIsUserFaculty(true)
+      } else {
+        setIsUserFaculty(false)
+      }
     }
   }
 
@@ -189,7 +207,7 @@ export default function PostsPage() {
       }
 
       // Combine posts with profiles (using filtered posts)
-      const postsWithProfiles = otherUsersPosts.map((post) => {
+      const postsWithProfilesBase = otherUsersPosts.map((post) => {
         const profile = profilesData?.find((p) => p.id === post.user_id)
 
         // Build full name from first_name + last_name (full_name field doesn't exist in profiles table)
@@ -240,6 +258,45 @@ export default function PostsPage() {
         }
       })
 
+      // Compute like counts reliably from post_likes table
+      const postIds = postsWithProfilesBase.map((p) => p.id)
+      let likeCountsByPostId: Record<string, number> = {}
+      if (postIds.length > 0) {
+        const { data: likesData, error: likesError } = await supabase
+          .from("post_likes")
+          .select("post_id")
+          .in("post_id", postIds)
+        if (likesError) {
+          console.error("Error loading like counts:", likesError)
+        } else if (likesData) {
+          for (const row of likesData as any[]) {
+            likeCountsByPostId[row.post_id] = (likeCountsByPostId[row.post_id] || 0) + 1
+          }
+        }
+      }
+
+      // Compute comment counts reliably from post_comments table
+      let commentCountsByPostId: Record<string, number> = {}
+      if (postIds.length > 0) {
+        const { data: commentsData, error: commentsError } = await supabase
+          .from("post_comments")
+          .select("post_id")
+          .in("post_id", postIds)
+        if (commentsError) {
+          console.error("Error loading comment counts:", commentsError)
+        } else if (commentsData) {
+          for (const row of commentsData as any[]) {
+            commentCountsByPostId[row.post_id] = (commentCountsByPostId[row.post_id] || 0) + 1
+          }
+        }
+      }
+
+      const postsWithProfiles = postsWithProfilesBase.map((p) => ({
+        ...p,
+        likes_count: likeCountsByPostId[p.id] ?? p.likes_count ?? 0,
+        comments_count: commentCountsByPostId[p.id] ?? p.comments_count ?? 0,
+      }))
+
       console.log("Posts with profiles:", postsWithProfiles.map(p => ({
         post_id: p.id,
         user_id: p.user_id,
@@ -280,6 +337,25 @@ export default function PostsPage() {
 
       if (!user) {
         alert("Please log in to create a post")
+        return
+      }
+
+      // Check if user has faculty role
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .single()
+
+      if (profileError || !profile) {
+        alert("Unable to verify your role")
+        setSaving(false)
+        return
+      }
+
+      if (profile.role !== "faculty") {
+        alert("Only faculty members can create announcements")
+        setSaving(false)
         return
       }
 
@@ -383,6 +459,7 @@ export default function PostsPage() {
 
       if (error) {
         console.error("Error unliking:", error)
+        alert(`Unable to unlike: ${error.message}`)
         // Revert on error
         loadPosts()
       }
@@ -394,10 +471,73 @@ export default function PostsPage() {
 
       if (error) {
         console.error("Error liking:", error)
+        alert(`Unable to like: ${error.message}`)
         // Revert on error
         loadPosts()
       }
     }
+  }
+
+  const openComments = async (postId: string) => {
+    setCommentsOpenPostId(postId)
+    setCommentText("")
+    setComments([])
+    setCommentsLoading(true)
+
+    try {
+      const { data, error } = await supabase
+        .from("post_comments")
+        .select("id, post_id, user_id, content, created_at")
+        .eq("post_id", postId)
+        .order("created_at", { ascending: true })
+
+      if (error) {
+        console.error("Error loading comments:", error)
+        alert(`Unable to load comments: ${error.message}`)
+        return
+      }
+
+      setComments(data || [])
+    } finally {
+      setCommentsLoading(false)
+    }
+  }
+
+  const addComment = async () => {
+    if (!currentUser) {
+      alert("Please log in to comment.")
+      return
+    }
+    if (!commentsOpenPostId) return
+    if (!commentText.trim()) return
+
+    const postId = commentsOpenPostId
+    const content = commentText.trim()
+
+    // optimistic
+    setCommentText("")
+    setComments((prev) => [
+      ...prev,
+      { id: `tmp-${Date.now()}`, post_id: postId, user_id: currentUser.id, content, created_at: new Date().toISOString() },
+    ])
+
+    const { error } = await supabase.from("post_comments").insert({
+      post_id: postId,
+      user_id: currentUser.id,
+      content,
+    })
+
+    if (error) {
+      console.error("Error adding comment:", error)
+      alert(`Unable to comment: ${error.message}`)
+      // reload counts/comments
+      await openComments(postId)
+      await loadPosts()
+      return
+    }
+
+    await openComments(postId)
+    await loadPosts()
   }
 
   const formatTimeAgo = (dateString: string) => {
@@ -472,7 +612,11 @@ export default function PostsPage() {
           </Link>
           <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
             <DialogTrigger asChild>
-              <Button className="bg-gradient-to-r from-blue-600 to-indigo-600">
+              <Button 
+                className="bg-gradient-to-r from-blue-600 to-indigo-600"
+                disabled={!isUserFaculty}
+                title={!isUserFaculty ? "Only faculty members can create posts" : ""}
+              >
                 + Create Post
               </Button>
             </DialogTrigger>
@@ -658,13 +802,19 @@ export default function PostsPage() {
           <CardContent className="py-12 text-center">
             <div className="mb-4 text-6xl">📭</div>
             <h3 className="mb-2 text-xl font-semibold text-foreground">No Posts Yet</h3>
-            <p className="mb-4 text-muted-foreground">Be the first to share something with the community!</p>
-            <Button
-              onClick={() => setShowCreateDialog(true)}
-              className="bg-gradient-to-r from-blue-600 to-indigo-600"
-            >
-              Create First Post
-            </Button>
+            {isUserFaculty ? (
+              <>
+                <p className="mb-4 text-muted-foreground">Be the first to share something with the community!</p>
+                <Button
+                  onClick={() => setShowCreateDialog(true)}
+                  className="bg-gradient-to-r from-blue-600 to-indigo-600"
+                >
+                  Create First Post
+                </Button>
+              </>
+            ) : (
+              <p className="mb-4 text-muted-foreground">Only faculty members can create posts. Check back soon for new announcements!</p>
+            )}
           </CardContent>
         </Card>
       ) : (
@@ -792,7 +942,11 @@ export default function PostsPage() {
                     >
                       {isLiked ? "❤️" : "🤍"} {post.likes_count || 0}
                     </Button>
-                    <Button variant="ghost" size="sm" disabled>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => openComments(post.id)}
+                    >
                       💬 {post.comments_count || 0}
                     </Button>
                     <Link href={`/protected/browse/${post.user_id}`}>
@@ -822,6 +976,53 @@ export default function PostsPage() {
           })}
         </div>
       )}
+
+      {/* Comments Dialog */}
+      <Dialog open={!!commentsOpenPostId} onOpenChange={(open) => !open && setCommentsOpenPostId(null)}>
+        <DialogContent className="max-w-xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Comments</DialogTitle>
+            <DialogDescription>Be respectful and helpful.</DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="comment">Add a comment</Label>
+              <Textarea
+                id="comment"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder="Write a comment..."
+                rows={3}
+              />
+              <div className="flex justify-end">
+                <Button onClick={addComment} disabled={!commentText.trim()}>
+                  Post Comment
+                </Button>
+              </div>
+            </div>
+
+            <div className="border-t pt-4">
+              {commentsLoading ? (
+                <div className="text-sm text-muted-foreground">Loading comments...</div>
+              ) : comments.length === 0 ? (
+                <div className="text-sm text-muted-foreground">No comments yet.</div>
+              ) : (
+                <div className="space-y-3">
+                  {comments.map((c) => (
+                    <div key={c.id} className="rounded-lg border p-3">
+                      <div className="text-sm text-foreground whitespace-pre-wrap">{c.content}</div>
+                      <div className="mt-2 text-xs text-muted-foreground">
+                        {new Date(c.created_at).toLocaleString()}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
